@@ -1,0 +1,54 @@
+<%- include('../partials/header') %>
+<section class="auth-layout auth-layout-wide">
+  <div class="auth-aside">
+    <p class="eyebrow">GET STARTED</p>
+    <h1>Create your student account.</h1>
+    <p>Use your university details so your course catalogue and registration are linked to your academic level.</p>
+  </div>
+  <div class="panel auth-panel">
+    <p class="eyebrow">STUDENT DETAILS</p>
+    <h2>Account registration</h2>
+    <% if (error) { %><div class="notice notice-error" role="alert"><%= error %></div><% } %>
+    <form action="/student/register" method="post" class="form-stack">
+      <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+      <label>Full name
+        <input type="text" name="full_name" value="<%= values.fullName || '' %>" autocomplete="name" maxlength="100" required>
+      </label>
+      <div class="form-grid">
+        <label>Email address
+          <input type="email" name="email" value="<%= values.email || '' %>" autocomplete="email" maxlength="254" required>
+        </label>
+        <label>Matriculation number
+          <input type="text" name="matric_number" value="<%= values.matricNumber || '' %>" maxlength="40" required>
+        </label>
+      </div>
+      <div class="form-grid">
+        <label>Faculty
+          <input type="text" name="faculty" value="<%= values.faculty || '' %>" maxlength="100" required>
+        </label>
+        <label>Department
+          <input type="text" name="department" value="<%= values.department || '' %>" maxlength="100" required>
+        </label>
+      </div>
+      <label>Academic level
+        <select name="academic_level" required>
+          <option value="">Select your level</option>
+          <% [100, 200, 300, 400, 500, 600].forEach((level) => { %>
+            <option value="<%= level %>" <%= Number(values.academicLevel) === level ? 'selected' : '' %>><%= level %> level</option>
+          <% }) %>
+        </select>
+      </label>
+      <div class="form-grid">
+        <label>Password <span class="label-hint">(8–72 characters)</span>
+          <input type="password" name="password" autocomplete="new-password" minlength="8" maxlength="72" required>
+        </label>
+        <label>Confirm password
+          <input type="password" name="confirm_password" autocomplete="new-password" minlength="8" maxlength="72" required>
+        </label>
+      </div>
+      <button class="button button-primary button-full" type="submit">Create student account</button>
+    </form>
+    <p class="form-footnote">Already registered? <a href="/student/login">Sign in</a></p>
+  </div>
+</section>
+<%- include('../partials/footer') %>
