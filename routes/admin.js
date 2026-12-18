@@ -26,14 +26,14 @@ function readCourse(body) {
   return { course, valid };
 }
 
-function renderCourses(res, error) {
-  const courses = database.prepare(`
-    SELECT c.*, COUNT(r.id) AS registration_count
+async function renderCourses(res, error) {
+  const courses = await database.query(`
+    SELECT c.*, COUNT(r.id)::int AS registration_count
     FROM courses c
     LEFT JOIN registrations r ON r.course_id = c.id
     GROUP BY c.id
     ORDER BY c.academic_level, c.course_code
-  `).all();
+  `);
   res.status(error ? 400 : 200).render('admin/courses', {
     pageTitle: 'Course management',
     courses,
@@ -41,60 +41,62 @@ function renderCourses(res, error) {
   });
 }
 
-router.get('/dashboard', (req, res) => {
-  const counts = {
-    students: database.prepare('SELECT COUNT(*) AS count FROM students').get().count,
-    courses: database.prepare('SELECT COUNT(*) AS count FROM courses').get().count,
-    registrations: database.prepare('SELECT COUNT(*) AS count FROM registrations').get().count
-  };
-  const recentRegistrations = database.prepare(`
+router.get('/dashboard', async (req, res) => {
+  const [counts] = await database.query(`
+    SELECT
+      (SELECT COUNT(*)::int FROM students) AS students,
+      (SELECT COUNT(*)::int FROM courses) AS courses,
+      (SELECT COUNT(*)::int FROM registrations) AS registrations
+  `);
+  const recentRegistrations = await database.query(`
     SELECT s.full_name, s.matric_number, c.course_code, c.title, r.registered_at
     FROM registrations r
     JOIN students s ON s.id = r.student_id
     JOIN courses c ON c.id = r.course_id
     ORDER BY r.registered_at DESC
     LIMIT 6
-  `).all();
+  `);
   res.render('admin/dashboard', { pageTitle: 'Admin dashboard', counts, recentRegistrations });
 });
 
 router.get('/courses', (req, res) => renderCourses(res, null));
 
-router.post('/courses', (req, res, next) => {
+router.post('/courses', async (req, res) => {
   const { course, valid } = readCourse(req.body);
   if (!valid) {
-    renderCourses(res, 'Enter a valid code, title, positive credit value, department, level, and semester.');
+    await renderCourses(res, 'Enter a valid code, title, positive credit value, department, level, and semester.');
     return;
   }
   try {
-    database.prepare(`
+    await database.query(`
       INSERT INTO courses (course_code, title, credit_units, department, academic_level, semester)
-      VALUES (?, ?, ?, ?, ?, ?)
-    `).run(course.courseCode, course.title, course.creditUnits, course.department, course.academicLevel, course.semester);
+      VALUES ($1, $2, $3, $4, $5, $6)
+    `, [course.courseCode, course.title, course.creditUnits, course.department, course.academicLevel, course.semester]);
     setFlash(req, 'success', 'Course added to the catalogue.');
     res.redirect('/admin/courses');
   } catch (error) {
-    if (error.code === 'SQLITE_CONSTRAINT_UNIQUE') {
-      renderCourses(res, 'That course code is already in use.');
+    if (error.code === '23505') {
+      await renderCourses(res, 'That course code is already in use.');
       return;
     }
-    next(error);
+    throw error;
   }
 });
 
-router.post('/courses/:courseId/edit', (req, res, next) => {
+router.post('/courses/:courseId/edit', async (req, res) => {
   const courseId = Number(req.params.courseId);
   const { course, valid } = readCourse(req.body);
   if (!Number.isSafeInteger(courseId) || courseId < 1 || !valid) {
-    renderCourses(res, 'Enter valid course details before saving.');
+    await renderCourses(res, 'Enter valid course details before saving.');
     return;
   }
   try {
-    const result = database.prepare(`
+    const updated = await database.query(`
       UPDATE courses
-      SET course_code = ?, title = ?, credit_units = ?, department = ?, academic_level = ?, semester = ?
-      WHERE id = ?
-    `).run(
+      SET course_code = $1, title = $2, credit_units = $3, department = $4, academic_level = $5, semester = $6
+      WHERE id = $7
+      RETURNING id
+    `, [
       course.courseCode,
       course.title,
       course.creditUnits,
@@ -102,67 +104,65 @@ router.post('/courses/:courseId/edit', (req, res, next) => {
       course.academicLevel,
       course.semester,
       courseId
-    );
-    if (!result.changes) {
-      setFlash(req, 'error', 'That course no longer exists.');
-    } else {
-      setFlash(req, 'success', 'Course details updated.');
-    }
+    ]);
+    setFlash(req, updated.length ? 'success' : 'error', updated.length
+      ? 'Course details updated.'
+      : 'That course no longer exists.');
     res.redirect('/admin/courses');
   } catch (error) {
-    if (error.code === 'SQLITE_CONSTRAINT_UNIQUE') {
-      renderCourses(res, 'That course code is already in use.');
+    if (error.code === '23505') {
+      await renderCourses(res, 'That course code is already in use.');
       return;
     }
-    next(error);
+    throw error;
   }
 });
 
-router.post('/courses/:courseId/delete', (req, res) => {
+router.post('/courses/:courseId/delete', async (req, res) => {
   const courseId = Number(req.params.courseId);
-  const result = Number.isSafeInteger(courseId) && courseId > 0
-    ? database.prepare('DELETE FROM courses WHERE id = ?').run(courseId)
-    : { changes: 0 };
-  setFlash(req, result.changes ? 'success' : 'error', result.changes
+  const deleted = Number.isSafeInteger(courseId) && courseId > 0
+    ? await database.query('DELETE FROM courses WHERE id = $1 RETURNING id', [courseId])
+    : [];
+  setFlash(req, deleted.length ? 'success' : 'error', deleted.length
     ? 'Course deleted, including its registration records.'
     : 'That course could not be found.');
   res.redirect('/admin/courses');
 });
 
-router.get('/students', (req, res) => {
-  const students = database.prepare(`
+router.get('/students', async (req, res) => {
+  const students = await database.query(`
     SELECT s.id, s.full_name, s.email, s.matric_number, s.department, s.faculty, s.academic_level,
-      COUNT(r.id) AS course_count,
-      COALESCE(SUM(c.credit_units), 0) AS total_credits
+      COUNT(r.id)::int AS course_count,
+      COALESCE(SUM(c.credit_units), 0)::int AS total_credits
     FROM students s
     LEFT JOIN registrations r ON r.student_id = s.id
     LEFT JOIN courses c ON c.id = r.course_id
     GROUP BY s.id
     ORDER BY s.full_name
-  `).all();
+  `);
   res.render('admin/students', { pageTitle: 'Student management', students });
 });
 
-router.post('/students/:studentId/delete', (req, res) => {
+router.post('/students/:studentId/delete', async (req, res) => {
   const studentId = Number(req.params.studentId);
-  const result = Number.isSafeInteger(studentId) && studentId > 0
-    ? database.prepare('DELETE FROM students WHERE id = ?').run(studentId)
-    : { changes: 0 };
-  setFlash(req, result.changes ? 'success' : 'error', result.changes
+  const deleted = Number.isSafeInteger(studentId) && studentId > 0
+    ? await database.query('DELETE FROM students WHERE id = $1 RETURNING id', [studentId])
+    : [];
+  setFlash(req, deleted.length ? 'success' : 'error', deleted.length
     ? 'Student account and associated registrations deleted.'
     : 'That student account could not be found.');
   res.redirect('/admin/students');
 });
 
-router.get('/registrations', (req, res) => {
-  const registrations = database.prepare(`
+router.get('/registrations', async (req, res) => {
+  const registrations = await database.query(`
     SELECT s.full_name, s.email, s.matric_number, c.course_code, c.title, c.credit_units,
       r.registered_at
     FROM registrations r
     JOIN students s ON s.id = r.student_id
     JOIN courses c ON c.id = r.course_id
     ORDER BY r.registered_at DESC, s.full_name, c.course_code
-  `).all();
+  `);
   res.render('admin/registrations', { pageTitle: 'Registration records', registrations });
 });
 

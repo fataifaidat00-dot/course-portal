@@ -1,21 +1,12 @@
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
-const { test } = require('node:test');
-const Database = require('better-sqlite3');
-const SQLiteSessionStore = require('../config/sqlite-session-store');
+const { after, test } = require('node:test');
 
-const schema = fs.readFileSync(path.join(__dirname, '..', 'database', 'schema.sql'), 'utf8');
+process.env.NODE_ENV = 'test';
 
-function openDatabase(filePath) {
-  const database = new Database(filePath);
-  database.pragma('foreign_keys = ON');
-  database.exec(schema);
-  return database;
-}
+const database = require('../config/database');
+const PostgresSessionStore = require('../config/postgres-session-store');
 
-function getSession(store, sid) {
+async function getSession(store, sid) {
   return new Promise((resolve, reject) => {
     store.get(sid, (error, value) => {
       if (error) {
@@ -27,7 +18,7 @@ function getSession(store, sid) {
   });
 }
 
-function setSession(store, sid, value) {
+async function setSession(store, sid, value) {
   return new Promise((resolve, reject) => {
     store.set(sid, value, (error) => {
       if (error) {
@@ -39,94 +30,75 @@ function setSession(store, sid, value) {
   });
 }
 
-test('session data survives a database connection restart and can be destroyed', async () => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'course-portal-test-'));
-  const filePath = path.join(directory, 'test.sqlite');
+async function destroySession(store, sid) {
+  return new Promise((resolve, reject) => {
+    store.destroy(sid, (error) => error ? reject(error) : resolve());
+  });
+}
+
+test('PostgreSQL session data can be loaded, refreshed, and destroyed', async () => {
+  await database.initialize();
+  const store = new PostgresSessionStore(database.query);
   const originalSession = {
     cookie: { expires: new Date(Date.now() + 60_000).toISOString(), maxAge: 60_000 },
     studentId: 7
   };
 
-  try {
-    const firstDatabase = openDatabase(filePath);
-    const firstStore = new SQLiteSessionStore(firstDatabase);
-    await setSession(firstStore, 'session-1', originalSession);
-    firstDatabase.close();
-
-    const secondDatabase = openDatabase(filePath);
-    const secondStore = new SQLiteSessionStore(secondDatabase);
-    assert.deepEqual(await getSession(secondStore, 'session-1'), originalSession);
-
-    await new Promise((resolve, reject) => {
-      secondStore.destroy('session-1', (error) => error ? reject(error) : resolve());
-    });
-    assert.equal(await getSession(secondStore, 'session-1'), null);
-    secondDatabase.close();
-  } finally {
-    fs.rmSync(directory, { recursive: true, force: true });
-  }
-});
-
-test('student and registration records survive a database connection restart', () => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'course-portal-record-test-'));
-  const filePath = path.join(directory, 'records.sqlite');
-  let database = openDatabase(filePath);
-
-  try {
-    const student = database.prepare(`
-      INSERT INTO students (full_name, email, matric_number, password_hash, department, faculty, academic_level)
-      VALUES ('Persistent Student', 'persistent@example.edu', 'PERSIST/1001', 'hash', 'Computer Science', 'Science', 100)
-    `).run();
-    const course = database.prepare(`
-      INSERT INTO courses (course_code, title, credit_units, department, academic_level, semester)
-      VALUES ('PER101', 'Persistent Course', 3, 'Computer Science', 100, 'First')
-    `).run();
-    database.prepare('INSERT INTO registrations (student_id, course_id) VALUES (?, ?)')
-      .run(student.lastInsertRowid, course.lastInsertRowid);
-    database.close();
-
-    database = openDatabase(filePath);
-    assert.equal(database.prepare('SELECT COUNT(*) AS count FROM students').get().count, 1);
-    assert.equal(database.prepare('SELECT COUNT(*) AS count FROM registrations').get().count, 1);
-  } finally {
-    if (database.open) {
-      database.close();
-    }
-    fs.rmSync(directory, { recursive: true, force: true });
-  }
+  await setSession(store, 'session-1', originalSession);
+  assert.deepEqual(await getSession(store, 'session-1'), originalSession);
+  await destroySession(store, 'session-1');
+  assert.equal(await getSession(store, 'session-1'), null);
 });
 
 test('expired sessions are not returned', async () => {
-  const database = openDatabase(':memory:');
-  const store = new SQLiteSessionStore(database);
+  await database.initialize();
+  const store = new PostgresSessionStore(database.query);
 
-  try {
-    await setSession(store, 'expired-session', {
-      cookie: { expires: new Date(Date.now() - 1000).toISOString() }
-    });
-    assert.equal(await getSession(store, 'expired-session'), null);
-  } finally {
-    database.close();
-  }
+  await setSession(store, 'expired-session', {
+    cookie: { expires: new Date(Date.now() - 1000).toISOString() }
+  });
+  assert.equal(await getSession(store, 'expired-session'), null);
 });
 
-test('the database rejects duplicate course registrations for one student', () => {
-  const database = openDatabase(':memory:');
+test('database migrations can be safely reapplied', async () => {
+  await database.initialize();
+  await database.migrateSchema();
+  const rows = await database.query('SELECT COUNT(*)::int AS count FROM courses');
+  assert.equal(rows[0].count, 4);
+});
 
-  try {
-    const student = database.prepare(`
-      INSERT INTO students (full_name, email, matric_number, password_hash, department, faculty, academic_level)
-      VALUES ('Test Student', 'student@example.edu', 'TEST/1001', 'hash', 'Computer Science', 'Science', 100)
-    `).run();
-    const course = database.prepare(`
-      INSERT INTO courses (course_code, title, credit_units, department, academic_level, semester)
-      VALUES ('TST101', 'Test Course', 2, 'Computer Science', 100, 'First')
-    `).run();
-    const register = database.prepare('INSERT INTO registrations (student_id, course_id) VALUES (?, ?)');
+test('PostgreSQL schema preserves records and rejects duplicate registrations', async () => {
+  await database.initialize();
+  const [student] = await database.query(`
+    INSERT INTO students (full_name, email, matric_number, password_hash, department, faculty, academic_level)
+    VALUES ($1, $2, $3, $4, $5, $6, $7)
+    RETURNING id
+  `, ['Test Student', 'student@example.edu', 'TEST/1001', 'hash', 'Computer Science', 'Science', 100]);
+  const [course] = await database.query(`
+    INSERT INTO courses (course_code, title, credit_units, department, academic_level, semester)
+    VALUES ($1, $2, $3, $4, $5, $6)
+    RETURNING id
+  `, ['TST101', 'Test Course', 2, 'Computer Science', 100, 'First']);
 
-    register.run(student.lastInsertRowid, course.lastInsertRowid);
-    assert.throws(() => register.run(student.lastInsertRowid, course.lastInsertRowid), /UNIQUE constraint failed/);
-  } finally {
-    database.close();
-  }
+  await database.query(
+    'INSERT INTO registrations (student_id, course_id) VALUES ($1, $2)',
+    [student.id, course.id]
+  );
+  await assert.rejects(
+    database.query(
+      'INSERT INTO registrations (student_id, course_id) VALUES ($1, $2)',
+      [student.id, course.id]
+    ),
+    { code: '23505' }
+  );
+
+  const rows = await database.query(`
+    SELECT COUNT(*)::int AS count
+    FROM registrations WHERE student_id = $1 AND course_id = $2
+  `, [student.id, course.id]);
+  assert.equal(rows[0].count, 1);
+});
+
+after(async () => {
+  await database.close();
 });

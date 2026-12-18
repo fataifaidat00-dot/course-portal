@@ -3,7 +3,7 @@ const path = require('node:path');
 const express = require('express');
 const session = require('express-session');
 const database = require('./config/database');
-const SQLiteSessionStore = require('./config/sqlite-session-store');
+const PostgresSessionStore = require('./config/postgres-session-store');
 const adminRoutes = require('./routes/admin');
 const authRoutes = require('./routes/auth');
 const studentRoutes = require('./routes/student');
@@ -28,10 +28,13 @@ app.use('/js', express.static(path.join(__dirname, 'public/js'), { maxAge: '1d' 
 app.get('/healthz', (req, res) => {
   res.status(200).json({ status: 'ok' });
 });
+app.use((req, res, next) => {
+  database.initialize().then(() => next(), next);
+});
 app.use(session({
   name: 'course-portal.sid',
   secret: sessionSecret,
-  store: new SQLiteSessionStore(database),
+  store: new PostgresSessionStore(database.query),
   resave: false,
   saveUninitialized: false,
   cookie: {
@@ -70,9 +73,9 @@ app.use((req, res, next) => {
   next();
 });
 
-app.get('/', (req, res) => {
-  const courseCount = database.prepare('SELECT COUNT(*) AS count FROM courses').get().count;
-  res.render('index', { pageTitle: 'Home', courseCount });
+app.get('/', async (req, res) => {
+  const [row] = await database.query('SELECT COUNT(*)::int AS count FROM courses');
+  res.render('index', { pageTitle: 'Home', courseCount: row.count });
 });
 app.use(authRoutes);
 app.use('/admin', adminRoutes);

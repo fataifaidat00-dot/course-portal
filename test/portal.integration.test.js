@@ -1,12 +1,7 @@
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
 const { test } = require('node:test');
 
-const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'course-portal-app-test-'));
-process.env.DATABASE_PATH = path.join(directory, 'portal.sqlite');
 process.env.SESSION_SECRET = crypto.randomBytes(32).toString('hex');
 process.env.NODE_ENV = 'test';
 process.env.ADMIN_NAME = 'Test Administrator';
@@ -14,7 +9,10 @@ process.env.ADMIN_EMAIL = 'admin@example.test';
 process.env.ADMIN_PASSWORD = crypto.randomBytes(24).toString('hex');
 
 const app = require('../app');
+const vercelHandler = require('../api');
 const database = require('../config/database');
+
+assert.strictEqual(vercelHandler, app);
 
 function readCsrf(html) {
   const match = html.match(/name="_csrf" value="([^"]+)"/);
@@ -23,7 +21,7 @@ function readCsrf(html) {
 }
 
 test('student and administrator can complete their portal workflows with role restrictions', async () => {
-  await database.ensureBootstrapAdmin();
+  await database.initialize();
   const server = app.listen(0);
   await new Promise((resolve) => server.once('listening', resolve));
   const baseUrl = `http://127.0.0.1:${server.address().port}`;
@@ -55,11 +53,19 @@ test('student and administrator can complete their portal workflows with role re
   const studentPassword = crypto.randomBytes(16).toString('hex');
 
   try {
+    let response = await request('/healthz');
+    assert.equal(response.status, 200);
+    response = await request('/');
+    assert.equal(response.status, 200);
+    assert.match(await response.text(), /4 courses/);
+    response = await request('/css/styles.css');
+    assert.equal(response.status, 200);
+
     const guestAdminResponse = await request('/admin/dashboard');
     assert.equal(guestAdminResponse.status, 302);
     assert.equal(guestAdminResponse.headers.get('location'), '/admin/login');
 
-    let response = await request('/student/register');
+    response = await request('/student/register');
     assert.equal(response.status, 200);
     let csrf = readCsrf(await response.text());
     const missingCsrf = await post('/student/register', {
@@ -133,10 +139,12 @@ test('student and administrator can complete their portal workflows with role re
     assert.equal(response.status, 302);
     response = await post('/student/courses/1/register', { _csrf: csrf });
     assert.equal(response.status, 302);
-    assert.equal(database.prepare('SELECT COUNT(*) AS count FROM registrations').get().count, 1);
+    let rows = await database.query('SELECT COUNT(*)::int AS count FROM registrations');
+    assert.equal(rows[0].count, 1);
     response = await post('/student/courses/4/register', { _csrf: csrf });
     assert.equal(response.status, 302);
-    assert.equal(database.prepare('SELECT COUNT(*) AS count FROM registrations').get().count, 1);
+    rows = await database.query('SELECT COUNT(*)::int AS count FROM registrations');
+    assert.equal(rows[0].count, 1);
     response = await request('/student/registered-courses');
     let registeredPage = await response.text();
     assert.match(registeredPage, /Total credit units/);
@@ -201,7 +209,8 @@ test('student and administrator can complete their portal workflows with role re
       semester: 'First'
     });
     assert.equal(response.status, 302);
-    const createdCourseId = database.prepare('SELECT id FROM courses WHERE course_code = ?').get('TST301').id;
+    const [createdCourse] = await database.query('SELECT id FROM courses WHERE course_code = $1', ['TST301']);
+    const createdCourseId = createdCourse.id;
 
     response = await request('/admin/courses');
     let adminCourses = await response.text();
@@ -231,7 +240,6 @@ test('student and administrator can complete their portal workflows with role re
     await new Promise((resolve, reject) => {
       server.close((error) => error ? reject(error) : resolve());
     });
-    database.close();
-    fs.rmSync(directory, { recursive: true, force: true });
+    await database.close();
   }
 });
