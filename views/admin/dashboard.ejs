@@ -1,0 +1,18 @@
+<%- include('../partials/header') %>
+<section class="page-heading"><div><p class="eyebrow">ADMINISTRATION</p><h1>Portal overview</h1><p>Monitor student accounts, courses, and registration activity.</p></div></section>
+<section class="stat-grid">
+  <article class="stat-card"><span>Students</span><strong><%= counts.students %></strong><a href="/admin/students">Manage students</a></article>
+  <article class="stat-card stat-card-accent"><span>Courses</span><strong><%= counts.courses %></strong><a href="/admin/courses">Manage catalogue</a></article>
+  <article class="stat-card"><span>Registrations</span><strong><%= counts.registrations %></strong><a href="/admin/registrations">View records</a></article>
+</section>
+<section class="panel section-panel">
+  <div class="section-title"><div><p class="eyebrow">LATEST ACTIVITY</p><h2>Recent registrations</h2></div><a href="/admin/registrations">See all</a></div>
+  <% if (recentRegistrations.length) { %>
+    <div class="table-wrap"><table><thead><tr><th>Student</th><th>Matric number</th><th>Course</th><th>Registered</th></tr></thead>
+      <tbody><% recentRegistrations.forEach((registration) => { %>
+        <tr><td><%= registration.full_name %></td><td><%= registration.matric_number %></td><td><span class="table-code"><%= registration.course_code %></span> <%= registration.title %></td><td><%= registration.registered_at %></td></tr>
+      <% }) %></tbody>
+    </table></div>
+  <% } else { %><div class="empty-state"><p>No registrations yet.</p></div><% } %>
+</section>
+<%- include('../partials/footer') %>

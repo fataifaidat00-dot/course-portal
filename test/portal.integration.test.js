@@ -66,6 +66,8 @@ test('student and administrator can complete their portal workflows with role re
       full_name: 'Invalid Student'
     });
     assert.equal(missingCsrf.status, 403);
+    const emptyPost = await request('/student/register', { method: 'POST' });
+    assert.equal(emptyPost.status, 403);
     const emptySignup = await post('/student/register', { _csrf: csrf });
     assert.equal(emptySignup.status, 400);
     response = await post('/student/register', {

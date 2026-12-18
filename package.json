@@ -1,0 +1,22 @@
+{
+  "name": "course-portal",
+  "version": "1.0.0",
+  "private": true,
+  "description": "University student course registration portal",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test",
+    "check": "node --check server.js && node --check app.js && node --check config/database.js && node --check config/sqlite-session-store.js && node --check middleware/auth.js && node --check routes/auth.js && node --check routes/admin.js && node --check routes/student.js"
+  },
+  "engines": {
+    "node": ">=22 <27"
+  },
+  "dependencies": {
+    "bcrypt": "6.0.0",
+    "better-sqlite3": "12.11.1",
+    "ejs": "3.1.10",
+    "express": "5.3.0",
+    "express-session": "1.19.0"
+  }
+}
