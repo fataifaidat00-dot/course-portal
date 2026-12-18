@@ -156,7 +156,7 @@ router.post('/logout', (req, res, next) => {
       next(error);
       return;
     }
-    res.clearCookie('connect.sid');
+    res.clearCookie('course-portal.sid');
     res.redirect('/');
   });
 });
