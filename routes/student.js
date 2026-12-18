@@ -5,25 +5,27 @@ const { requireStudent, setFlash } = require('../middleware/auth');
 const router = express.Router();
 router.use(requireStudent);
 
-function getRegistrationSummary(studentId) {
-  return database.prepare(`
-    SELECT COUNT(*) AS course_count, COALESCE(SUM(c.credit_units), 0) AS total_credits
+async function getRegistrationSummary(studentId) {
+  const [summary] = await database.query(`
+    SELECT COUNT(*)::int AS course_count, COALESCE(SUM(c.credit_units), 0)::int AS total_credits
     FROM registrations r
     JOIN courses c ON c.id = r.course_id
-    WHERE r.student_id = ?
-  `).get(studentId);
+    WHERE r.student_id = $1
+  `, [studentId]);
+  return summary;
 }
 
-router.get('/dashboard', (req, res) => {
-  const summary = getRegistrationSummary(req.session.user.id);
-  const recentCourses = database.prepare(`
+router.get('/dashboard', async (req, res) => {
+  const studentId = req.session.user.id;
+  const summary = await getRegistrationSummary(studentId);
+  const recentCourses = await database.query(`
     SELECT c.course_code, c.title, c.credit_units
     FROM registrations r
     JOIN courses c ON c.id = r.course_id
-    WHERE r.student_id = ?
+    WHERE r.student_id = $1
     ORDER BY r.registered_at DESC, c.course_code
     LIMIT 4
-  `).all(req.session.user.id);
+  `, [studentId]);
 
   res.render('student/dashboard', {
     pageTitle: 'Student dashboard',
@@ -32,18 +34,19 @@ router.get('/dashboard', (req, res) => {
   });
 });
 
-router.get('/courses', (req, res) => {
-  const student = database.prepare('SELECT academic_level FROM students WHERE id = ?').get(req.session.user.id);
-  const courses = database.prepare(`
+router.get('/courses', async (req, res) => {
+  const studentId = req.session.user.id;
+  const [student] = await database.query('SELECT academic_level FROM students WHERE id = $1', [studentId]);
+  const courses = await database.query(`
     SELECT c.*,
       EXISTS (
         SELECT 1 FROM registrations r
-        WHERE r.student_id = ? AND r.course_id = c.id
+        WHERE r.student_id = $1 AND r.course_id = c.id
       ) AS is_registered
     FROM courses c
-    WHERE c.academic_level = ?
+    WHERE c.academic_level = $2
     ORDER BY c.course_code
-  `).all(req.session.user.id, student.academic_level);
+  `, [studentId, student.academic_level]);
 
   res.render('student/courses', {
     pageTitle: 'Available courses',
@@ -51,7 +54,7 @@ router.get('/courses', (req, res) => {
   });
 });
 
-router.post('/courses/:courseId/register', (req, res, next) => {
+router.post('/courses/:courseId/register', async (req, res) => {
   const courseId = Number(req.params.courseId);
   if (!Number.isSafeInteger(courseId) || courseId < 1) {
     setFlash(req, 'error', 'That course could not be found.');
@@ -59,84 +62,87 @@ router.post('/courses/:courseId/register', (req, res, next) => {
     return;
   }
 
-  const student = database.prepare('SELECT academic_level FROM students WHERE id = ?').get(req.session.user.id);
-  const course = database.prepare(`
-    SELECT id FROM courses WHERE id = ? AND academic_level = ?
-  `).get(courseId, student.academic_level);
-  if (!course) {
+  const studentId = req.session.user.id;
+  const [student] = await database.query('SELECT academic_level FROM students WHERE id = $1', [studentId]);
+  const course = await database.query(`
+    SELECT id FROM courses WHERE id = $1 AND academic_level = $2
+  `, [courseId, student.academic_level]);
+  if (!course.length) {
     setFlash(req, 'error', 'That course is not available for your academic level.');
     res.redirect('/student/courses');
     return;
   }
 
-  try {
-    const result = database.prepare(`
-      INSERT OR IGNORE INTO registrations (student_id, course_id) VALUES (?, ?)
-    `).run(req.session.user.id, courseId);
-    setFlash(req, result.changes ? 'success' : 'error', result.changes
-      ? 'Course added to your registration.'
-      : 'You have already registered for that course.');
-    res.redirect('/student/courses');
-  } catch (error) {
-    next(error);
-  }
+  const registration = await database.query(`
+    INSERT INTO registrations (student_id, course_id) VALUES ($1, $2)
+    ON CONFLICT (student_id, course_id) DO NOTHING
+    RETURNING id
+  `, [studentId, courseId]);
+  setFlash(req, registration.length ? 'success' : 'error', registration.length
+    ? 'Course added to your registration.'
+    : 'You have already registered for that course.');
+  res.redirect('/student/courses');
 });
 
-router.get('/registered-courses', (req, res) => {
-  const courses = database.prepare(`
+router.get('/registered-courses', async (req, res) => {
+  const studentId = req.session.user.id;
+  const courses = await database.query(`
     SELECT c.id, c.course_code, c.title, c.credit_units, c.department, c.semester, r.registered_at
     FROM registrations r
     JOIN courses c ON c.id = r.course_id
-    WHERE r.student_id = ?
+    WHERE r.student_id = $1
     ORDER BY c.course_code
-  `).all(req.session.user.id);
+  `, [studentId]);
 
   res.render('student/registered-courses', {
     pageTitle: 'Registered courses',
     courses,
-    summary: getRegistrationSummary(req.session.user.id)
+    summary: await getRegistrationSummary(studentId)
   });
 });
 
-router.post('/registrations/:courseId/remove', (req, res) => {
+router.post('/registrations/:courseId/remove', async (req, res) => {
   const courseId = Number(req.params.courseId);
-  const result = Number.isSafeInteger(courseId)
-    ? database.prepare('DELETE FROM registrations WHERE student_id = ? AND course_id = ?')
-      .run(req.session.user.id, courseId)
-    : { changes: 0 };
+  const deleted = Number.isSafeInteger(courseId)
+    ? await database.query(
+      'DELETE FROM registrations WHERE student_id = $1 AND course_id = $2 RETURNING id',
+      [req.session.user.id, courseId]
+    )
+    : [];
 
-  setFlash(req, result.changes ? 'success' : 'error', result.changes
+  setFlash(req, deleted.length ? 'success' : 'error', deleted.length
     ? 'Course removed from your registration.'
     : 'That course was not in your registration.');
   res.redirect('/student/registered-courses');
 });
 
-router.get('/summary', (req, res) => {
-  const student = database.prepare(`
+router.get('/summary', async (req, res) => {
+  const studentId = req.session.user.id;
+  const [student] = await database.query(`
     SELECT full_name, email, matric_number, department, faculty, academic_level
-    FROM students WHERE id = ?
-  `).get(req.session.user.id);
-  const courses = database.prepare(`
+    FROM students WHERE id = $1
+  `, [studentId]);
+  const courses = await database.query(`
     SELECT c.course_code, c.title, c.credit_units, c.department, c.semester
     FROM registrations r
     JOIN courses c ON c.id = r.course_id
-    WHERE r.student_id = ?
+    WHERE r.student_id = $1
     ORDER BY c.course_code
-  `).all(req.session.user.id);
+  `, [studentId]);
 
   res.render('student/summary', {
     pageTitle: 'Registration summary',
     student,
     courses,
-    summary: getRegistrationSummary(req.session.user.id)
+    summary: await getRegistrationSummary(studentId)
   });
 });
 
-router.get('/profile', (req, res) => {
-  const student = database.prepare(`
+router.get('/profile', async (req, res) => {
+  const [student] = await database.query(`
     SELECT full_name, email, matric_number, department, faculty, academic_level, created_at
-    FROM students WHERE id = ?
-  `).get(req.session.user.id);
+    FROM students WHERE id = $1
+  `, [req.session.user.id]);
   res.render('student/profile', { pageTitle: 'My profile', student });
 });
 

@@ -46,10 +46,10 @@ router.post('/student/register', async (req, res, next) => {
     return;
   }
 
-  const duplicate = database.prepare(`
-    SELECT 1 FROM students WHERE email = ? OR matric_number = ?
-  `).get(values.email, values.matricNumber);
-  if (duplicate) {
+  const duplicate = await database.query(`
+    SELECT 1 FROM students WHERE email = $1 OR matric_number = $2
+  `, [values.email, values.matricNumber]);
+  if (duplicate.length) {
     res.status(409).render('auth/student-register', {
       pageTitle: 'Create student account', values, error: 'That email or matriculation number is already registered.'
     });
@@ -58,10 +58,10 @@ router.post('/student/register', async (req, res, next) => {
 
   const passwordHash = await bcrypt.hash(password, 12);
   try {
-    database.prepare(`
+    await database.query(`
       INSERT INTO students (full_name, email, matric_number, password_hash, department, faculty, academic_level)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-    `).run(
+      VALUES ($1, $2, $3, $4, $5, $6, $7)
+    `, [
       values.fullName,
       values.email,
       values.matricNumber,
@@ -69,9 +69,9 @@ router.post('/student/register', async (req, res, next) => {
       values.department,
       values.faculty,
       values.academicLevel
-    );
+    ]);
   } catch (error) {
-    if (error.code === 'SQLITE_CONSTRAINT_UNIQUE') {
+    if (error.code === '23505') {
       res.status(409).render('auth/student-register', {
         pageTitle: 'Create student account', values, error: 'That email or matriculation number is already registered.'
       });
@@ -96,9 +96,9 @@ router.get('/student/login', (req, res) => {
 router.post('/student/login', async (req, res, next) => {
   const email = String(req.body.email || '').trim().toLowerCase();
   const password = String(req.body.password || '');
-  const student = database.prepare(`
-    SELECT id, full_name, email, password_hash FROM students WHERE email = ?
-  `).get(email);
+  const [student] = await database.query(`
+    SELECT id, full_name, email, password_hash FROM students WHERE email = $1
+  `, [email]);
 
   if (!student || !(await bcrypt.compare(password, student.password_hash))) {
     res.status(401).render('auth/student-login', {
@@ -115,29 +115,30 @@ router.post('/student/login', async (req, res, next) => {
   }, res, next, '/student/dashboard');
 });
 
-router.get('/admin/login', (req, res) => {
-  const adminCount = database.prepare('SELECT COUNT(*) AS count FROM administrators').get().count;
+router.get('/admin/login', async (req, res) => {
+  const [row] = await database.query('SELECT COUNT(*)::int AS count FROM administrators');
   res.render('auth/admin-login', {
     pageTitle: 'Administrator sign in',
     error: null,
     email: '',
-    adminConfigured: adminCount > 0
+    adminConfigured: row.count > 0
   });
 });
 
 router.post('/admin/login', async (req, res, next) => {
   const email = String(req.body.email || '').trim().toLowerCase();
   const password = String(req.body.password || '');
-  const admin = database.prepare(`
-    SELECT id, full_name, email, password_hash FROM administrators WHERE email = ?
-  `).get(email);
+  const [admin] = await database.query(`
+    SELECT id, full_name, email, password_hash FROM administrators WHERE email = $1
+  `, [email]);
 
   if (!admin || !(await bcrypt.compare(password, admin.password_hash))) {
+    const [row] = await database.query('SELECT COUNT(*)::int AS count FROM administrators');
     res.status(401).render('auth/admin-login', {
       pageTitle: 'Administrator sign in',
       error: 'Email or password is incorrect.',
       email,
-      adminConfigured: database.prepare('SELECT COUNT(*) AS count FROM administrators').get().count > 0
+      adminConfigured: row.count > 0
     });
     return;
   }
